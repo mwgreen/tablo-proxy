@@ -209,6 +209,13 @@ Signing uses the paid developer account (team `TA8B32D228`) in atvloadly's
   App Development profile per app at developer.apple.com, import them as new
   identities (or replace the profile on the existing ones), and reinstall both
   apps from the web UI.
+- **Apple TVs:** both apps are installed on "Entertainment Room" (named
+  "AppleTV" in the developer account) and "Kitchen". To add another one: open
+  Settings > Remotes and Devices > Remote App and Devices on it and pair it from
+  the atvloadly web UI, register its UDID (shown by atvloadly) under Devices at
+  developer.apple.com, edit both profiles to tick the new device, replace the
+  profile on each identity in atvloadly, then install each app on the new TV
+  with the same custom bundle identifier.
 - **Quit the app first:** an install hangs at the device step while the app is
   open on the Apple TV. Force-quit it, then install.
 - **Web UI:** it has no login, so it listens on localhost only:
