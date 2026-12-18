@@ -26,6 +26,8 @@ struct GuideView: View {
     /// show the focused row, which leaves a half row at the top.
     @State private var topRow = 0
     @State private var gridHeight: CGFloat = 0
+    private enum HeaderFocus: Hashable { case catcher, earlier, now, later, refresh }
+    @FocusState private var headerFocus: HeaderFocus?
 
     /// How far one edge press moves the window.
     static let edgeStep: TimeInterval = 90 * 60
@@ -37,6 +39,10 @@ struct GuideView: View {
     static var gridWidth: CGFloat { CGFloat(windowHours * 60) * pxPerMinute }
 
     private var windowEnd: Date { windowStart.addingTimeInterval(GuideView.windowHours * 3600) }
+    /// The window is at the current half-hour, so Earlier can't go back.
+    private var atFloor: Bool { windowStart <= GuideView.defaultWindowStart(now) }
+    /// The header's leftmost enabled control, then the next.
+    private var headerTargets: [HeaderFocus] { atFloor ? [.now, .later] : [.earlier, .now] }
     /// Programs that have already ended aren't shown, even inside the window.
     private var shownFrom: Date { max(windowStart, now) }
 
@@ -93,6 +99,9 @@ struct GuideView: View {
                 }
                 .focusSection()
                 .onMoveCommand(perform: pageAtEdge)
+                // Menu in the grid goes up to the header first; Menu there
+                // goes on up to the tab bar.
+                .onExitCommand { moveFocus($headerFocus, to: headerTargets) }
                 .onChange(of: focus) { old, _ in
                     prevFocus = old
                     focusChangedAt = Date()
@@ -205,10 +214,15 @@ struct GuideView: View {
         }
     }
 
-    /// Is this the first (or last) program visible in its row?
-    private func isEdge(_ chId: Int, _ airingId: String, first: Bool) -> Bool {
-        let row = store.airings(for: chId).filter { $0.end > shownFrom && $0.start < windowEnd }
-        return (first ? row.first : row.last)?.id == airingId
+    /// The row's layout for the current window (as GuideRow draws it).
+    private func slots(_ chId: Int) -> [GuideSlot] {
+        GuideRow.slots(store.airings(for: chId), windowStart: windowStart, windowEnd: windowEnd, now: now)
+    }
+
+    /// Is this the first (or last) focusable cell in its row?
+    private func isEdge(_ chId: Int, _ cellId: String, first: Bool) -> Bool {
+        let row = slots(chId).filter(\.focusable)
+        return (first ? row.first : row.last)?.id == cellId
     }
 
     /// The guide never shows the past: the window's start can't fall behind
@@ -219,18 +233,18 @@ struct GuideView: View {
     private func rollWindowForward() {
         let floor = GuideView.defaultWindowStart(now)
         if windowStart < floor { windowStart = floor }
-        if case .cell(let chId, let airingId)? = focus {
-            let a = store.airings(for: chId).first { $0.id == airingId }
-            if a.map({ $0.end <= shownFrom }) ?? true { refocus(chId, at: shownFrom) }
+        if case .cell(let chId, let cellId)? = focus,
+           !slots(chId).contains(where: { $0.focusable && $0.id == cellId }) {
+            refocus(chId, at: shownFrom)
         }
     }
 
     private func refocus(_ chId: Int, at t: Date) {
-        let airings = store.airings(for: chId)
-        let target = airings.first { $0.start <= t && $0.end > t }
-            ?? airings.first { $0.end > shownFrom && $0.start < windowEnd }
-        // After the grid re-renders with the new window.
-        DispatchQueue.main.async { focus = target.map { .cell(chId, $0.id) } }
+        let cells = slots(chId).filter(\.focusable)
+        let target = cells.first { $0.start <= t && $0.end > t } ?? cells.first
+        // After the grid re-renders with the new window. With nothing left
+        // in the row, the channel label rather than no focus at all.
+        DispatchQueue.main.async { focus = target.map { .cell(chId, $0.id) } ?? .label(chId) }
     }
 
     private func play(_ ch: Channel, pip: Bool = false) {
@@ -264,16 +278,24 @@ struct GuideView: View {
     private var header: some View {
         HStack(alignment: .center, spacing: 24) {
             focusDetails
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .headerFocusCatcher($headerFocus, id: .catcher) { headerTargets }
             Button {
                 let floor = GuideView.defaultWindowStart(now)
                 windowStart = max(floor, windowStart.addingTimeInterval(-GuideView.windowHours * 3600))
+                // Earlier disables itself at the current window; hand focus
+                // to Now rather than letting tvOS throw it somewhere.
+                if atFloor { moveFocus($headerFocus, to: [.now]) }
             } label: { Label("Earlier", systemImage: "chevron.left") }
-            .disabled(windowStart <= GuideView.defaultWindowStart(now))
+            .disabled(atFloor)
+            .focused($headerFocus, equals: .earlier)
             Button("Now") { windowStart = GuideView.defaultWindowStart(now) }
+                .focused($headerFocus, equals: .now)
             Button {
                 windowStart = windowStart.addingTimeInterval(GuideView.windowHours * 3600)
             } label: { Label("Later", systemImage: "chevron.right") }
+            .focused($headerFocus, equals: .later)
+            // Not disabled while refreshing: disabling the focused button
+            // threw focus somewhere else on the screen.
             Button {
                 guard !refreshing else { return }
                 refreshing = true
@@ -284,7 +306,7 @@ struct GuideView: View {
             } label: {
                 Label(refreshing ? "Refreshing…" : "Refresh guide", systemImage: "arrow.clockwise")
             }
-            .disabled(refreshing)
+            .focused($headerFocus, equals: .refresh)
         }
         .focusSection()
     }
@@ -347,6 +369,18 @@ struct GuideView: View {
     }
 }
 
+/// One stretch of a guide row: a program, or time without one.
+struct GuideSlot: Identifiable {
+    let id: String
+    let airing: GuideAiring?
+    let start: Date
+    let end: Date
+    let width: CGFloat
+    /// A long stretch with no guide data, drawn as a cell that tunes the channel.
+    let isEmptyCell: Bool
+    var focusable: Bool { airing != nil || isEmptyCell }
+}
+
 struct GuideSelection {
     let channel: Channel
     let airing: GuideAiring
@@ -363,34 +397,52 @@ struct GuideRow: View {
     let onAiring: (GuideAiring) -> Void
     let onChannel: () -> Void
 
-    private struct Slot: Identifiable {
-        let id: String
-        let airing: GuideAiring?
-        let width: CGFloat
-    }
+    /// A stretch with no guide data at least this long gets a focusable
+    /// "No guide data" cell; shorter ones are left as space.
+    static let minEmptyCell: TimeInterval = 15 * 60
 
     /// Lay the window out left to right: a gap, then a program, then a gap…
     /// so the row is a plain HStack the focus engine can walk.
-    private var slots: [Slot] {
-        var out: [Slot] = []
+    static func slots(_ airings: [GuideAiring], windowStart: Date, windowEnd: Date, now: Date) -> [GuideSlot] {
+        var out: [GuideSlot] = []
         var cursor = windowStart
         let px = GuideView.pxPerMinute
-        // Ended programs are left as a gap, so the grid never offers the past.
+        func width(_ from: Date, _ to: Date) -> CGFloat { CGFloat(to.timeIntervalSince(from) / 60) * px }
+        func gap(to t: Date) {
+            guard t > cursor else { return }
+            // Ended programs are left as plain space, so the grid never
+            // offers the past.
+            let futureFrom = min(max(cursor, now), t)
+            if futureFrom > cursor {
+                out.append(GuideSlot(id: "past-\(cursor.timeIntervalSince1970)", airing: nil,
+                                     start: cursor, end: futureFrom, width: width(cursor, futureFrom), isEmptyCell: false))
+                cursor = futureFrom
+            }
+            guard t > cursor else { return }
+            // A long stretch without data becomes a cell, so Up and Down
+            // never skip over a row (a channel with no guide data at all was
+            // unreachable except by its label). Keyed by its end, which
+            // doesn't move as the clock does.
+            let empty = t.timeIntervalSince(cursor) >= minEmptyCell
+            out.append(GuideSlot(id: empty ? "nodata-\(t.timeIntervalSince1970)" : "gap-\(cursor.timeIntervalSince1970)",
+                                 airing: nil, start: cursor, end: t, width: width(cursor, t), isEmptyCell: empty))
+            cursor = t
+        }
         for a in airings where a.end > max(windowStart, now) && a.start < windowEnd {
             let visStart = max(a.start, cursor)
             let visEnd = min(a.end, windowEnd)
             guard visEnd > visStart else { continue }
-            if visStart > cursor {
-                out.append(Slot(id: "gap-\(cursor.timeIntervalSince1970)", airing: nil,
-                                width: CGFloat(visStart.timeIntervalSince(cursor) / 60) * px))
-            }
-            out.append(Slot(id: a.id, airing: a, width: CGFloat(visEnd.timeIntervalSince(visStart) / 60) * px))
+            gap(to: visStart)
+            out.append(GuideSlot(id: a.id, airing: a, start: visStart, end: visEnd,
+                                 width: width(visStart, visEnd), isEmptyCell: false))
             cursor = visEnd
         }
-        if cursor < windowEnd {
-            out.append(Slot(id: "gap-end", airing: nil, width: CGFloat(windowEnd.timeIntervalSince(cursor) / 60) * px))
-        }
+        gap(to: windowEnd)
         return out
+    }
+
+    private var slots: [GuideSlot] {
+        GuideRow.slots(airings, windowStart: windowStart, windowEnd: windowEnd, now: now)
     }
 
     private var nowX: CGFloat? {
@@ -423,6 +475,18 @@ struct GuideRow: View {
                             GuideCell(airing: a, channel: channel, now: now) { onAiring(a) }
                                 .focused(focus, equals: .cell(channel.id, a.id))
                                 .frame(width: slot.width, height: GuideView.rowHeight)
+                        } else if slot.isEmptyCell {
+                            Button(action: onChannel) {
+                                Text("No guide data")
+                                    .font(.subheadline)
+                                    .opacity(0.6)
+                                    .lineLimit(1)
+                                    .padding(10)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            }
+                            .buttonStyle(GuideCellStyle(kind: .program))
+                            .focused(focus, equals: .cell(channel.id, slot.id))
+                            .frame(width: slot.width, height: GuideView.rowHeight)
                         } else {
                             Color.clear.frame(width: slot.width, height: GuideView.rowHeight)
                         }

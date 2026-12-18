@@ -6,17 +6,21 @@ struct ContentView: View {
     @AppStorage("selectedTab") private var tab = "live"
 
     var body: some View {
+        // Every tab's root sits in a NavigationStack (Recordings has its own,
+        // for its detail pages). Without one, Menu on Live TV, Guide and
+        // Settings left the app instead of going up to the tab bar the way
+        // it did on Recordings.
         TabView(selection: $tab) {
-            LiveView()
+            NavigationStack { LiveView() }
                 .tabItem { Label("Live TV", systemImage: "tv") }
                 .tag("live")
-            GuideView()
+            NavigationStack { GuideView() }
                 .tabItem { Label("Guide", systemImage: "calendar") }
                 .tag("guide")
             RecordingsView()
                 .tabItem { Label("Recordings", systemImage: "film.stack") }
                 .tag("recordings")
-            SettingsView()
+            NavigationStack { SettingsView() }
                 .tabItem { Label("Settings", systemImage: "gear") }
                 .tag("settings")
         }
@@ -49,7 +53,16 @@ struct ContentView: View {
             if let ctl = store.playback {
                 PlayerView(ctl: ctl)
                     .environmentObject(store)
+            } else {
+                // Never leave an empty cover up with nothing to focus and no
+                // way back.
+                Color.black.ignoresSafeArea()
+                    .onAppear { store.playerFullScreen = false }
+                    .onExitCommand { store.playerFullScreen = false }
             }
+        }
+        .onChange(of: store.playback == nil) { _, gone in
+            if gone { store.playerFullScreen = false }
         }
         // Play/Pause while browsing controls the mini player.
         .onPlayPauseCommand {

@@ -216,3 +216,50 @@ private struct MiniPlayerContent: View {
         .buttonStyle(.card)
     }
 }
+
+// MARK: - Focus helpers
+
+/// Move focus to the first of `targets` that takes it. A target can refuse
+/// (disabled, scrolled away, or a control that ignores the request), so each
+/// one is checked a moment later and the next tried, rather than leaving
+/// focus nowhere.
+@MainActor
+func moveFocus<V: Hashable>(_ focus: FocusState<V?>.Binding, to targets: [V]) {
+    guard let first = targets.first else { return }
+    Task { @MainActor in
+        focus.wrappedValue = first
+        try? await Task.sleep(for: .milliseconds(60))
+        if focus.wrappedValue != first { moveFocus(focus, to: Array(targets.dropFirst())) }
+    }
+}
+
+/// Makes the empty part of a screen's header row (its title, the guide's
+/// details line) focusable, and hands focus straight on to the header's
+/// controls when it gets it. The controls sit at the right, so Down from a
+/// tab bar item that isn't above one of them skipped the header and landed
+/// in the list below (focusSection doesn't steer moves that start in the
+/// system tab bar). It also makes Left from the first control a no-op.
+struct HeaderFocusCatcher<V: Hashable>: ViewModifier {
+    let focus: FocusState<V?>.Binding
+    let id: V
+    /// The controls to hand focus to, in order of preference.
+    let targets: () -> [V]
+
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .focusable()
+            .focused(focus, equals: id)
+            .onChange(of: focus.wrappedValue) { _, f in
+                if f == id { moveFocus(focus, to: targets()) }
+            }
+    }
+}
+
+extension View {
+    func headerFocusCatcher<V: Hashable>(_ focus: FocusState<V?>.Binding, id: V,
+                                         targets: @escaping () -> [V]) -> some View {
+        modifier(HeaderFocusCatcher(focus: focus, id: id, targets: targets))
+    }
+}

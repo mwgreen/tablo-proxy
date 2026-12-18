@@ -62,7 +62,8 @@ struct SettingsView: View {
                         refreshingGuide = false
                     }
                 }
-                .disabled(refreshingGuide)
+                // Not disabled while refreshing: disabling the focused row
+                // threw focus elsewhere. The action ignores repeat presses.
                 if let at = store.guideLoadedAt {
                     Text("Guide loaded \(Fmt.dateTime(at)) · \(store.guide.count) channels · \(store.seriesIndex.count) series")
                         .foregroundStyle(.secondary)

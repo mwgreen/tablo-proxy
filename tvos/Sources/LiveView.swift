@@ -3,6 +3,8 @@ import SwiftUI
 struct LiveView: View {
     @EnvironmentObject var store: AppStore
     @State private var now = Date()
+    private enum HeaderFocus: Hashable { case catcher, favorites }
+    @FocusState private var headerFocus: HeaderFocus?
 
     private var tunerSummary: String {
         let inUse = store.tuners.filter { $0.inUse }.count
@@ -13,17 +15,21 @@ struct LiveView: View {
     var body: some View {
         VStack(spacing: 16) {
             HStack(alignment: .center, spacing: 30) {
-                Text("Live TV").font(.title2).bold()
-                Spacer()
-                if !tunerSummary.isEmpty {
-                    Text(tunerSummary).font(.callout).foregroundStyle(.secondary)
+                HStack(spacing: 30) {
+                    Text("Live TV").font(.title2).bold()
+                    Spacer()
+                    if !tunerSummary.isEmpty {
+                        Text(tunerSummary).font(.callout).foregroundStyle(.secondary)
+                    }
                 }
+                .headerFocusCatcher($headerFocus, id: .catcher) { [.favorites] }
                 Button {
                     store.favoritesOnly.toggle()
                 } label: {
                     Label(store.favoritesOnly ? "Favorites" : "All channels",
                           systemImage: store.favoritesOnly ? "star.fill" : "star")
                 }
+                .focused($headerFocus, equals: .favorites)
             }
             .padding(.horizontal, 40)
             .focusSection()
@@ -38,6 +44,9 @@ struct LiveView: View {
                 ChannelRow(channel: ch, now: now)
             }
             .listStyle(.plain)
+            // Menu in the list goes up to the header first; Menu there goes
+            // on up to the tab bar.
+            .onExitCommand { moveFocus($headerFocus, to: [.favorites]) }
         }
         .padding(.top, 20)
         // See GuideView: a stored Timer.publish is rebuilt on every re-render.

@@ -75,6 +75,15 @@ popup menus don't respond to them reliably, so check "Jump to" on the Apple TV.
    edge and can rewind; when the capture ends the player continues live.
 7. Pause a recording for 6 minutes: playback resumes without a dead player
    (the keepalive kept the proxy session alive).
+8. Navigation: on every tab, Down from any tab bar item lands on the
+   screen's header controls (never skips to the list); Menu in a list or
+   the guide grid goes to the header, Menu there goes to the tab bar, and
+   only Menu on the tab bar leaves the app.
+9. Recordings: delete the only episode of a show from Shows → show → detail;
+   you land back on the Shows list, not an empty page. Refresh / Refresh
+   guide keep focus while they run.
+10. Guide: a channel with no guide data shows "No guide data" cells that
+    Up/Down stop on and Select tunes.
 
 ### How it maps to the web UI
 

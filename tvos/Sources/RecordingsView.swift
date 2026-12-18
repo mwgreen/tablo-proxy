@@ -1,18 +1,27 @@
 import SwiftUI
 
+/// A page pushed on the Recordings stack.
+enum RecRoute: Hashable {
+    case show(ShowGroup)
+    case item(String)
+}
+
 /// Recordings: what's on the Tablo merged with what's archived on the proxy
 /// host, viewable flat by date, rolled up by show, or alphabetically.
 struct RecordingsView: View {
     @EnvironmentObject var store: AppStore
     @AppStorage("recView") private var mode = "date"
     @State private var refreshing = false
+    @State private var path: [RecRoute] = []
+    private enum HeaderFocus: Hashable { case catcher, picker, refresh }
+    @FocusState private var headerFocus: HeaderFocus?
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             VStack(spacing: 16) {
                 HStack(spacing: 30) {
                     Text("Recordings").font(.title2).bold()
-                    Spacer()
+                        .headerFocusCatcher($headerFocus, id: .catcher) { [.picker, .refresh] }
                     Picker("View", selection: $mode) {
                         Text("By date").tag("date")
                         Text("Shows").tag("shows")
@@ -20,6 +29,9 @@ struct RecordingsView: View {
                     }
                     .pickerStyle(.segmented)
                     .frame(width: 560)
+                    .focused($headerFocus, equals: .picker)
+                    // Not disabled while refreshing: disabling the focused
+                    // button threw focus somewhere else on the screen.
                     Button {
                         guard !refreshing else { return }
                         refreshing = true
@@ -30,7 +42,7 @@ struct RecordingsView: View {
                     } label: {
                         Label(refreshing ? "Refreshing…" : "Refresh", systemImage: "arrow.clockwise")
                     }
-                    .disabled(refreshing)
+                    .focused($headerFocus, equals: .refresh)
                 }
                 .padding(.horizontal, 40)
                 .focusSection()
@@ -49,14 +61,19 @@ struct RecordingsView: View {
                         }
                     }
                     .listStyle(.plain)
+                    // Menu in the list goes up to the header first; Menu
+                    // there goes on up to the tab bar.
+                    .onExitCommand { moveFocus($headerFocus, to: [.picker, .refresh]) }
                 }
             }
             .padding(.top, 20)
-            .navigationDestination(for: RecItem.self) { item in
-                RecordingDetailView(itemId: item.id)
-            }
-            .navigationDestination(for: ShowGroup.self) { group in
-                ShowEpisodesView(group: group)
+            .navigationDestination(for: RecRoute.self) { route in
+                switch route {
+                case .item(let id):
+                    RecordingDetailView(itemId: id) { close(.item(id)) }
+                case .show(let group):
+                    ShowEpisodesView(group: group)
+                }
             }
             .onAppear {
                 // Like the web UI, opening the tab rescans the Tablo — but not
@@ -64,6 +81,30 @@ struct RecordingsView: View {
                 Task { await store.refreshRecordingsOnAppear() }
             }
         }
+        // A page whose recording (or whose show's last episode) is gone —
+        // deleted here or elsewhere — is popped along with everything above
+        // it. Those pages had nothing left to focus, which left Menu stuck.
+        .onChange(of: store.mergedRecordings().map(\.id)) { _, _ in pruneGone() }
+    }
+
+    /// Pop `route` and anything above it, if it's still on the stack (so a
+    /// second call, or one after pruneGone, pops nothing more).
+    private func close(_ route: RecRoute) {
+        guard let i = path.lastIndex(of: route) else { return }
+        path.removeSubrange(i...)
+    }
+
+    private func pruneGone() {
+        let items = store.mergedRecordings()
+        let ids = Set(items.map(\.id))
+        let keys = Set(items.map(\.sortKey))
+        guard let i = path.firstIndex(where: { route in
+            switch route {
+            case .item(let id): return !ids.contains(id)
+            case .show(let g): return !keys.contains(g.key)
+            }
+        }) else { return }
+        path.removeSubrange(i...)
     }
 
     // In-progress captures first, then newest first.
@@ -73,13 +114,13 @@ struct RecordingsView: View {
             return AppStore.byDateDesc(a, b)
         }
         return ForEach(sorted) { item in
-            NavigationLink(value: item) { RecRow(item: item) }.focusContrast()
+            NavigationLink(value: RecRoute.item(item.id)) { RecRow(item: item) }.focusContrast()
         }
     }
 
     private var showsSection: some View {
         ForEach(store.showGroups()) { group in
-            NavigationLink(value: group) {
+            NavigationLink(value: RecRoute.show(group)) {
                 HStack(spacing: 14) {
                     if group.anyLive { RecBadge() }
                     Text(group.title).font(.headline)
@@ -114,7 +155,7 @@ struct RecordingsView: View {
         return ForEach(letters, id: \.self) { letter in
             Section(letter) {
                 ForEach(byLetter[letter] ?? []) { item in
-                    NavigationLink(value: item) { RecRow(item: item) }.focusContrast()
+                    NavigationLink(value: RecRoute.item(item.id)) { RecRow(item: item) }.focusContrast()
                 }
             }
         }
@@ -124,18 +165,30 @@ struct RecordingsView: View {
 /// Episodes of one show, newest first.
 struct ShowEpisodesView: View {
     @EnvironmentObject var store: AppStore
+    @Environment(\.dismiss) private var dismiss
     let group: ShowGroup
 
     var body: some View {
         let items = store.mergedRecordings()
             .filter { $0.sortKey == group.key }
             .sorted(by: AppStore.byDateDesc)
-        List {
-            ForEach(items) { item in
-                NavigationLink(value: item) { RecRow(item: item) }.focusContrast()
+        Group {
+            if items.isEmpty {
+                // RecordingsView pops an emptied show; this is only seen for
+                // a moment, but never without something to focus.
+                VStack(spacing: 24) {
+                    Text("No episodes left").foregroundStyle(.secondary)
+                    Button("Back") { dismiss() }
+                }
+            } else {
+                List {
+                    ForEach(items) { item in
+                        NavigationLink(value: RecRoute.item(item.id)) { RecRow(item: item) }.focusContrast()
+                    }
+                }
+                .listStyle(.plain)
             }
         }
-        .listStyle(.plain)
         .navigationTitle(group.title)
     }
 }
@@ -196,8 +249,9 @@ struct RecRow: View {
 /// Full-screen detail with play / resume / stop / save / delete.
 struct RecordingDetailView: View {
     @EnvironmentObject var store: AppStore
-    @Environment(\.dismiss) private var dismiss
     let itemId: String
+    /// Pops this page (and only this page) off the Recordings stack.
+    let close: () -> Void
 
     private enum DeleteKind: Identifiable {
         case tablo, local, both
@@ -206,14 +260,20 @@ struct RecordingDetailView: View {
     @State private var showDeleteChoice = false
     @State private var pendingDelete: DeleteKind?
     @State private var confirmStop = false
+    /// The buttons that can disappear under focus get it handed back to Play.
+    private enum DetailFocus: Hashable { case play }
+    @FocusState private var focused: DetailFocus?
 
     var body: some View {
         if let item = store.mergedItem(itemId) {
             content(item)
         } else {
-            VStack(spacing: 16) {
+            // RecordingsView pops a page whose recording is gone; this is
+            // only seen for a moment, but never without a way out.
+            VStack(spacing: 24) {
                 Image(systemName: "film").font(.largeTitle)
                 Text("This recording is gone.").foregroundStyle(.secondary)
+                Button("Back", action: close)
             }
         }
     }
@@ -286,6 +346,7 @@ struct RecordingDetailView: View {
                         Button {
                             play(item, startAt: resume)
                         } label: { Label("Resume at \(Fmt.clock(resume))", systemImage: "play.fill") }
+                        .focused($focused, equals: .play)
                         Button {
                             play(item, startAt: 0)
                         } label: { Label("Play from beginning", systemImage: "backward.end.fill") }
@@ -295,6 +356,7 @@ struct RecordingDetailView: View {
                             // count as "already playing" if it's on screen.
                             play(item, startAt: item.inProgress ? 0 : nil)
                         } label: { Label(item.inProgress ? "Play from beginning" : "Play", systemImage: "play.fill") }
+                        .focused($focused, equals: .play)
                     }
                     if store.playback != nil {
                         Button {
@@ -312,7 +374,14 @@ struct RecordingDetailView: View {
                     }
                     if item.rec != nil && !item.inProgress && !item.isSaved && !(job?.isActive ?? false) {
                         Button {
-                            Task { await store.archive(item.id) }
+                            Task {
+                                await store.archive(item.id)
+                                // The button goes once the save starts; don't
+                                // let focus drop to wherever tvOS puts it.
+                                if store.job(for: item.id)?.isActive == true {
+                                    moveFocus($focused, to: [.play])
+                                }
+                            }
                         } label: { Label("Save a copy on the proxy host", systemImage: "arrow.down.to.line") }
                     }
                     Button(role: .destructive) {
@@ -346,8 +415,10 @@ struct RecordingDetailView: View {
                     case .both: ok = await store.deleteBoth(item.id)
                     }
                     // On failure stay on the page: the toast says what went
-                    // wrong and the item is still there.
-                    if ok { dismiss() }
+                    // wrong and the item is still there. On success close
+                    // it even if one copy is left; if nothing is left
+                    // RecordingsView pops it (and an emptied show page).
+                    if ok { close() }
                 }
             }
             Button("Cancel", role: .cancel) {}
@@ -362,7 +433,14 @@ struct RecordingDetailView: View {
             }
         }
         .alert("Stop recording?", isPresented: $confirmStop) {
-            Button("Stop", role: .destructive) { Task { await store.stopRecording(item.id) } }
+            Button("Stop", role: .destructive) {
+                Task {
+                    // Stop (and Watch live) go once the capture has ended.
+                    if await store.stopRecording(item.id) {
+                        moveFocus($focused, to: [.play])
+                    }
+                }
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Keeps what has been recorded so far and frees the tuner.")
