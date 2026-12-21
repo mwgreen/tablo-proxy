@@ -74,6 +74,14 @@ struct ContentView: View {
         // watches. Coming back: pick up where we were. (UIKit notifications:
         // SwiftUI's scenePhase didn't report the background on tvOS here.)
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+            if store.systemPipActive {
+                // Watching in the system PiP window over another app: keep
+                // the main stream going. The corner tile can't be seen from
+                // there, so let its tuner go.
+                diag("didEnterBackground: system PiP active, keeping the main stream")
+                store.closePip()
+                return
+            }
             diag("didEnterBackground: saving + stopping")
             store.saveSession()
             store.stopPlayback()

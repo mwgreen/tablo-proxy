@@ -176,7 +176,8 @@ struct MiniPlayerView: View {
     @EnvironmentObject var store: AppStore
 
     var body: some View {
-        if let ctl = store.playback {
+        // While it's in the system PiP window, that window is the mini player.
+        if let ctl = store.playback, !store.systemPipActive {
             MiniPlayerContent(ctl: ctl)
         }
     }

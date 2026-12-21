@@ -128,6 +128,22 @@ back to the player shows both again. Leaving the app saves and stops both,
 and coming back restores both. Closing the main stream (the error screen's
 Close) promotes the corner stream to main.
 
+### Watching while using another app (system PiP)
+
+Separate from the corner tile above, the player also supports tvOS's own
+Picture in Picture. Swipe down in the player for the transport bar and choose
+the PiP button: the video shrinks into the system's floating window, the
+browse screens show underneath, and pressing the TV/Home button keeps it
+floating over other apps. Select the window to bring it back full screen
+(apps can't start PiP automatically when you press Home on tvOS, only on
+iPhone and iPad).
+
+While it floats over another app the main stream keeps its tuner and
+transcode; a corner stream, which can't be seen from there, is closed.
+Closing the floating window while in another app saves and stops playback,
+as leaving the app normally does. This needs the "audio" background mode and
+a `.playback` audio session, both set up in `project.yml` / `TabloTVApp`.
+
 Limits to expect:
 
 - **Tuners.** Each live channel needs a Tablo tuner; a recording in progress

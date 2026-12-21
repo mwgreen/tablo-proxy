@@ -868,7 +868,7 @@ struct PlayerView: View {
 /// - A clickpad click (Select) is left to the player (it also activates
 ///   transport-bar buttons), but when the video itself has focus and the
 ///   player didn't react, we toggle. Never twice: only if the state is unchanged.
-final class TabloPlayerViewController: AVPlayerViewController, UIGestureRecognizerDelegate {
+final class TabloPlayerViewController: AVPlayerViewController, UIGestureRecognizerDelegate, AVPlayerViewControllerDelegate {
     private var remoteTargets: [(MPRemoteCommand, Any)] = []
     private var toggleInFlight = false
     /// Presses taken for ourselves (Menu hiding the controls, presses on the
@@ -884,6 +884,11 @@ final class TabloPlayerViewController: AVPlayerViewController, UIGestureRecogniz
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        // Native Picture in Picture: the transport bar's PiP button sends the
+        // video to tvOS's floating window, which stays up over the browse
+        // screens and over other apps (see the AppStore's systemPip*).
+        allowsPictureInPicturePlayback = true
+        delegate = self
         // The player's own recognizer takes the Play/Pause press exclusively,
         // so ours must be allowed to recognize alongside it.
         let tap = UITapGestureRecognizer(target: self, action: #selector(playPausePressed))
@@ -928,6 +933,32 @@ final class TabloPlayerViewController: AVPlayerViewController, UIGestureRecogniz
     }
 
     @objc private func focusMoved() { lastFocusMove = Date() }
+
+    // MARK: System Picture in Picture
+
+    /// The cover is SwiftUI's to dismiss, not AVKit's; the store does it.
+    func playerViewControllerShouldAutomaticallyDismissAtPictureInPictureStart(_ vc: AVPlayerViewController) -> Bool {
+        false
+    }
+
+    func playerViewControllerWillStartPictureInPicture(_ vc: AVPlayerViewController) {
+        store?.systemPipWillStart(self)
+    }
+
+    func playerViewController(_ vc: AVPlayerViewController, failedToStartPictureInPictureWithError error: Error) {
+        diag("system PiP failed: \(error.localizedDescription)")
+        store?.systemPipFailed(self)
+    }
+
+    func playerViewController(_ vc: AVPlayerViewController,
+                              restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completion: @escaping (Bool) -> Void) {
+        guard let store else { return completion(false) }
+        store.systemPipRestore(self, completion: completion)
+    }
+
+    func playerViewControllerDidStopPictureInPicture(_ vc: AVPlayerViewController) {
+        store?.systemPipDidStop(self)
+    }
 
     // MARK: Corner tile focus
 
@@ -1177,6 +1208,14 @@ struct PlayerContainer: UIViewControllerRepresentable {
     @ObservedObject var store: AppStore
 
     func makeUIViewController(context: Context) -> AVPlayerViewController {
+        // Coming back from the system PiP window: present the controller the
+        // video is floating in, so it animates back into it. It's already
+        // set up (menus, info tab, corner tile).
+        if let vc = store.restoringSystemPip {
+            store.restoringSystemPip = nil
+            context.coordinator.apply(to: vc, ctl: ctl)
+            return vc
+        }
         let vc = TabloPlayerViewController()
         vc.store = store
         vc.onExit = { [weak store] in store?.playerFullScreen = false }

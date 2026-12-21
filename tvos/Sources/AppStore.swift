@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import AVKit
 
 /// One row of the Recordings screen: a Tablo recording, its local archived
 /// copy, or both. Keyed by the Tablo recording id (the local copy keeps the id
@@ -138,6 +139,16 @@ final class AppStore: ObservableObject {
     @Published var pipHighlighted = false
     /// Where the corner tile is on screen (window coordinates).
     var pipTileFrame: CGRect = .zero
+    /// The main stream is in tvOS's own Picture in Picture window (the
+    /// transport bar's PiP button), which floats over the browse screens and
+    /// over other apps. Not to be confused with `pip`, our corner tile.
+    @Published private(set) var systemPipActive = false
+    /// The player view controller whose video is in the system PiP window.
+    /// Held here because its full-screen cover is gone while it floats, and
+    /// PiP ends if it's released; reused when PiP returns to full screen.
+    private(set) var systemPipController: AVPlayerViewController?
+    /// Set while a PiP → full-screen restore re-presents that controller.
+    var restoringSystemPip: AVPlayerViewController?
     @Published var pipSize: PipSize {
         didSet { UserDefaults.standard.set(pipSize.rawValue, forKey: "pipSize") }
     }
@@ -643,6 +654,9 @@ final class AppStore: ObservableObject {
     // MARK: Playback
 
     private func startPlayback(_ req: PlayRequest, fullScreen: Bool) {
+        // Asking for something from the browse screens while the system PiP
+        // window floats: bring the stream back into the app first.
+        endSystemPip()
         playerFullScreen = fullScreen
         // Already playing exactly this (e.g. picking the channel that's in
         // the mini player): just go back to full screen, don't re-tune.
@@ -674,6 +688,7 @@ final class AppStore: ObservableObject {
             showToast("That's already playing")
             return
         }
+        endSystemPip()
         playerFullScreen = true
         if let p = pip, p.isPlaying(req) { return }
         let ctl = pip ?? PlaybackController()
@@ -708,6 +723,7 @@ final class AppStore: ObservableObject {
     /// over as the main one rather than being lost with it.
     func closeMain() {
         guard let main = playback else { return }
+        endSystemPip()
         main.teardown()
         if let p = pip {
             pip = nil
@@ -735,6 +751,73 @@ final class AppStore: ObservableObject {
     var pipTitle: String? {
         guard let p = pip else { return nil }
         return p.title.isEmpty ? "Picture in Picture" : p.title
+    }
+
+    // MARK: System Picture in Picture (tvOS's floating window)
+
+    /// The PiP button was chosen: the video leaves for the floating window
+    /// and the full-screen player gets out of the way so the browse screens
+    /// (or, after Home, another app) show underneath.
+    func systemPipWillStart(_ vc: AVPlayerViewController) {
+        diag("system PiP will start")
+        systemPipController = vc
+        systemPipActive = true
+        pipHighlighted = false
+        playerFullScreen = false
+    }
+
+    /// Back to full screen from the PiP window: present the same controller
+    /// again so the video animates into it.
+    func systemPipRestore(_ vc: AVPlayerViewController, completion: @escaping (Bool) -> Void) {
+        diag("system PiP restore")
+        guard vc === systemPipController, let ctl = playback, vc.player === ctl.player else {
+            completion(false)
+            return
+        }
+        restoringSystemPip = vc
+        playerFullScreen = true
+        // The cover is presented on the next SwiftUI update.
+        Task { @MainActor in completion(true) }
+    }
+
+    /// The PiP window never appeared: put the full-screen player back.
+    func systemPipFailed(_ vc: AVPlayerViewController) {
+        diag("system PiP failed to start")
+        guard vc === systemPipController else { return }
+        systemPipController = nil
+        systemPipActive = false
+        restoringSystemPip = vc
+        playerFullScreen = true
+    }
+
+    /// The PiP window closed, either back to full screen or dismissed with
+    /// its close button.
+    func systemPipDidStop(_ vc: AVPlayerViewController) {
+        diag("system PiP did stop; app state=\(UIApplication.shared.applicationState.rawValue)")
+        guard vc === systemPipController else { return }
+        systemPipController = nil
+        restoringSystemPip = nil
+        systemPipActive = false
+        // Closed while we're in the background (over another app): nobody
+        // is watching any more. Stop as leaving the app normally does, so
+        // the tuner and the transcode are released, and resume on return.
+        if UIApplication.shared.applicationState == .background {
+            saveSession()
+            stopPlayback()
+        }
+    }
+
+    /// Bring the stream back from the PiP window without the restore
+    /// animation (something else is about to go full screen, or playback is
+    /// ending). Taking the player away from the controller ends its PiP; the
+    /// AVPlayer itself keeps playing for whoever shows it next.
+    func endSystemPip() {
+        guard let vc = systemPipController else { return }
+        diag("ending system PiP")
+        systemPipController = nil
+        restoringSystemPip = nil
+        systemPipActive = false
+        vc.player = nil
     }
 
     // MARK: Session restore (leaving and coming back to the app)
@@ -826,6 +909,7 @@ final class AppStore: ObservableObject {
 
     /// End playback entirely, both streams (leaving the app).
     func stopPlayback() {
+        endSystemPip()
         playerFullScreen = false
         playback?.teardown()
         playback = nil

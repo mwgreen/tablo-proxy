@@ -24,6 +24,9 @@ targets:
         CFBundleShortVersionString: "1.1"
         UILaunchScreen: {}
         UIUserInterfaceStyle: Dark
+        # Native Picture in Picture: keep playing in the system's floating
+        # window over other apps (needs the .playback audio session too).
+        UIBackgroundModes: [audio]
         # The proxy is plain http on the LAN
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
